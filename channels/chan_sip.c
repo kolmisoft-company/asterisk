@@ -24116,6 +24116,63 @@ static void sip_queue_hangup_cause(struct sip_pvt *p, int cause)
 	}
 }
 
+/*!
+ * \brief Kolmisoft: set a variable on every channel of the owner's call
+ * (same linkedid), then queue a hangup with the given cause on the owner.
+ *
+ * \pre p and p->owner are locked.
+ *
+ * \note Like sip_queue_hangup_cause(), this drops the pvt and owner locks
+ * and re-acquires them before returning, so p->owner may be NULL or a
+ * different channel afterwards.
+ *
+ * \note The channels container must not be walked while a channel lock is
+ * held. Container traversals such as ast_channel_get_by_name() lock each
+ * channel while holding the container lock; taking them in the opposite
+ * order deadlocks the SIP monitor thread and all SIP processing stops.
+ */
+static void sip_queue_hangup_cause_set_linked_var(struct sip_pvt *p, int cause, const char *var, const char *value)
+{
+	struct ast_channel *owner = p->owner;
+	const char *name = ast_strdupa(ast_channel_name(owner));
+	const char *linkedid = ast_strdupa(ast_channel_linkedid(owner));
+	struct ast_channel_iterator *iter;
+	struct ast_channel *c;
+
+	/* Cannot hold any channel/private locks while walking the channels container. */
+	ast_channel_ref(owner);
+	ast_channel_unlock(owner);
+	sip_pvt_unlock(p);
+
+	if (!ast_strlen_zero(linkedid) && (iter = ast_channel_iterator_all_new())) {
+		while ((c = ast_channel_iterator_next(iter))) {
+			ast_channel_lock(c);
+			if (!strcmp(S_OR(ast_channel_linkedid(c), ""), linkedid)) {
+				pbx_builtin_setvar_helper(c, var, value);
+			}
+			ast_channel_unlock(c);
+			ast_channel_unref(c);
+		}
+		ast_channel_iterator_destroy(iter);
+	}
+
+	/* Queue the hangup only after the variable is set, the reader
+	 * (mor() on the calling channel) runs as soon as Dial returns. */
+	ast_set_hangupsource(owner, name, 0);
+	if (cause) {
+		ast_queue_hangup_with_cause(owner, cause);
+	} else {
+		ast_queue_hangup(owner);
+	}
+	ast_channel_unref(owner);
+
+	/* Relock things. */
+	owner = sip_pvt_lock_full(p);
+	if (owner) {
+		ast_channel_unref(owner);
+	}
+}
+
 /*! \brief Handle SIP response to INVITE dialogue */
 static void handle_response_invite(struct sip_pvt *p, int resp, const char *rest, struct sip_request *req, uint32_t seqno)
 {
@@ -24613,20 +24670,9 @@ static void handle_response_invite(struct sip_pvt *p, int resp, const char *rest
 				}
 
 				if (reason_cause == AST_CAUSE_UNREGISTERED && p->owner) {
-					struct ast_channel_iterator *iter;
-					struct ast_channel *c;
-					const char *linkedid = ast_channel_linkedid(p->owner);
-
-					if (!ast_strlen_zero(linkedid) && (iter = ast_channel_iterator_all_new())) {
-						while ((c = ast_channel_iterator_next(iter))) {
-							if (!strcmp(S_OR(ast_channel_linkedid(c), ""), linkedid)) {
-								pbx_builtin_setvar_helper(c, "MOR_SIP_REASON_HGC", "20");
-							}
-							c = ast_channel_unref(c);
-						}
-						ast_channel_iterator_destroy(iter);
-					}
-					sip_queue_hangup_cause(p, AST_CAUSE_NO_ANSWER);
+					/* Walks all channels, so it must run with the pvt
+					 * and owner unlocked (see the helper). */
+					sip_queue_hangup_cause_set_linked_var(p, AST_CAUSE_NO_ANSWER, "MOR_SIP_REASON_HGC", "20");
 				} else {
 					ast_queue_control(p->owner, AST_CONTROL_BUSY);
 				}
