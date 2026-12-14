@@ -11262,7 +11262,7 @@ static int process_sdp(struct sip_pvt *p, struct sip_request *req, int t38action
 				ast_channel_unlock(p->owner);
 
 				/* If fax detection is enabled then send us off to the fax extension */
-				if (ast_test_flag(&p->flags[1], SIP_PAGE2_FAX_DETECT_T38)) {
+				if (ast_test_flag(&p->flags[1], SIP_PAGE2_FAX_DETECT_T38) || kolmisoft_fax_detect) {
 					ast_channel_lock(p->owner);
 					if (strcmp(ast_channel_exten(p->owner), "fax")) {
 						const char *target_context = S_OR(ast_channel_macrocontext(p->owner), ast_channel_context(p->owner));
