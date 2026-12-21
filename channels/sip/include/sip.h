@@ -748,6 +748,7 @@ struct sip_settings {
 	int rtsave_sysname;         /*!< G: Save system name at registration? */
 	int rtsave_path;            /*!< G: Save path header on registration */
 	int ignore_regexpire;       /*!< G: Ignore expiration of peer  */
+	int qualify_only_locally_registered_peers; /*!< G: Qualify dynamic peers only if registered locally */
 	int rtautoclear;            /*!< Realtime ?? */
 	int directrtpsetup;         /*!< Enable support for Direct RTP setup (no re-invites) */
 	int pedanticsipchecking;    /*!< Extra checking ?  Default off */

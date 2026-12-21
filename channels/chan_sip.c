@@ -22188,6 +22188,7 @@ static char *sip_show_settings(struct ast_cli_entry *e, int cmd, struct ast_cli_
 		ast_cli(a->fd, "  Ignore Reg. Expire:     %s\n", AST_CLI_YESNO(sip_cfg.ignore_regexpire));
 		ast_cli(a->fd, "  Save sys. name:         %s\n", AST_CLI_YESNO(sip_cfg.rtsave_sysname));
 		ast_cli(a->fd, "  Save path header:       %s\n", AST_CLI_YESNO(sip_cfg.rtsave_path));
+		ast_cli(a->fd, "  Qualify local reg only: %s\n", AST_CLI_YESNO(sip_cfg.qualify_only_locally_registered_peers));
 		ast_cli(a->fd, "  Auto Clear:             %d (%s)\n", sip_cfg.rtautoclear, ast_test_flag(&global_flags[1], SIP_PAGE2_RTAUTOCLEAR) ? "Enabled" : "Disabled");
 	}
 	ast_cli(a->fd, "\n----\n");
@@ -30793,9 +30794,12 @@ static int sip_poke_peer(struct sip_peer *peer, int force)
 	struct sip_pvt *p;
 	int xmitres = 0;
 
-	if ((!peer->maxms && !force) || ast_sockaddr_isnull(&peer->addr)) {
+	if ((!peer->maxms && !force) || ast_sockaddr_isnull(&peer->addr) ||
+	    (sip_cfg.qualify_only_locally_registered_peers && peer->host_dynamic && !force && peer->expire < 0)) {
 		/* IF we have no IP, or this isn't to be monitored, return
-		  immediately after clearing things out */
+		  immediately after clearing things out.
+		  Also skip dynamic peers that are not registered on this
+		  Asterisk when qualify_only_locally_registered_peers=yes. */
 		AST_SCHED_DEL_UNREF(sched, peer->pokeexpire,
 				sip_unref_peer(peer, "removing poke peer ref"));
 
@@ -32612,6 +32616,12 @@ static struct sip_peer *build_peer(const char *name, struct ast_variable *v_head
 			}
 		}
 
+		/* Do not start OPTIONS for dynamic peers that did not register
+		 * on this Asterisk when qualify_only_locally_registered_peers=yes. */
+		if (sip_cfg.qualify_only_locally_registered_peers && peer->host_dynamic && peer->expire < 0) {
+			enablepoke = 0;
+		}
+
 		/* Startup regular pokes */
 		if (!devstate_only && enablepoke) {
 			/*
@@ -33021,6 +33031,7 @@ static int reload_config(enum channelreloadreason reason)
 	ast_set_flag(&global_flags[1], SIP_PAGE2_ALLOWSUBSCRIBE);	/* Default for all devices: TRUE */
 	ast_set_flag(&global_flags[1], SIP_PAGE2_ALLOWOVERLAP_YES);	/* Default for all devices: Yes */
 	sip_cfg.peer_rtupdate = TRUE;
+	sip_cfg.qualify_only_locally_registered_peers = FALSE;
 	global_dynamic_exclude_static = 0;	/* Exclude static peers */
 	sip_cfg.tcp_enabled = FALSE;
 	sip_cfg.websocket_enabled = TRUE;
@@ -33154,6 +33165,8 @@ static int reload_config(enum channelreloadreason reason)
 			sip_cfg.peer_rtupdate = ast_true(v->value);
 		} else if (!strcasecmp(v->name, "ignoreregexpire")) {
 			sip_cfg.ignore_regexpire = ast_true(v->value);
+		} else if (!strcasecmp(v->name, "qualify_only_locally_registered_peers")) {
+			sip_cfg.qualify_only_locally_registered_peers = ast_true(v->value);
 		} else if (!strcasecmp(v->name, "timert1")) {
 			/* Defaults to 500ms, but RFC 3261 states that it is recommended
 			 * for the value to be set higher, though a lower value is only
