@@ -20155,9 +20155,23 @@ static const char *autocreatepeer2str(enum autocreatepeer_mode r)
 	return map_x_s(autopeermodes, r, "Unknown");
 }
 
+/*! \brief Dynamic peer is not registered on this Asterisk, so qualify is inactive here */
+static int sip_peer_qualify_locally_inactive(struct sip_peer *peer)
+{
+	return sip_cfg.qualify_only_locally_registered_peers && peer->host_dynamic && peer->expire < 0;
+}
+
 static int peer_status(struct sip_peer *peer, char *status, int statuslen)
 {
 	int res = 0;
+
+	/* lastms may be copied from realtime even when this node must not qualify
+	 * the peer. Report Unmonitored so MOR device status can skip the peer. */
+	if (sip_peer_qualify_locally_inactive(peer)) {
+		ast_copy_string(status, "Unmonitored", statuslen);
+		return -1;
+	}
+
 	if (peer->maxms) {
 		if (peer->lastms < 0) {
 			ast_copy_string(status, "UNREACHABLE", statuslen);
@@ -21097,7 +21111,9 @@ static void send_manager_peer_status(struct mansession *s, struct sip_peer *peer
 {
 	char time[128] = "";
 	char status[128] = "";
-	if (peer->maxms) {
+	if (sip_peer_qualify_locally_inactive(peer) || !peer->maxms) {
+		snprintf(status, sizeof(status), "PeerStatus: Unmonitored\r\n");
+	} else if (peer->maxms) {
 		if (peer->lastms < 0) {
 			snprintf(status, sizeof(status), "PeerStatus: Unreachable\r\n");
 		} else if (peer->lastms > peer->maxms) {
@@ -21109,8 +21125,6 @@ static void send_manager_peer_status(struct mansession *s, struct sip_peer *peer
 		} else {
 			snprintf(status, sizeof(status), "PeerStatus: Unknown\r\n");
 		}
-	} else {
-		snprintf(status, sizeof(status), "PeerStatus: Unmonitored\r\n");
 	}
 
 	astman_append(s,
